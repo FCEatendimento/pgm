@@ -190,7 +190,8 @@ async function carregar(forcar) {
     S.carregadoEm = Date.now(); return S.dados;
   }
   if (!forcar && S.dados && Date.now() - S.carregadoEm < 45000) return S.dados;
-  const [d, j, o] = await Promise.all([api('listar', { filtro: 'todos' }), api('jrf_listar').catch(() => null), apiAg('ordens').catch(() => null)]);
+  const [d, j, o, em] = await Promise.all([api('listar', { filtro: 'todos' }), api('jrf_listar').catch(() => null), apiAg('ordens').catch(() => null), api('emails_listar').catch(() => null)]);
+  d.emails = em || (S.dados && S.dados.emails) || [];
   d.jrf = j || (S.dados && S.dados.jrf) || { processos: [], sessoes: [], juris_total: 0 };
   d.ordens = o || (S.dados && S.dados.ordens) || [];
   S.dados = d; S.carregadoEm = Date.now(); LS.set('dados', d);
@@ -215,6 +216,7 @@ const ROTAS = [
   { k: 'prazos', t: 'Prazos', ic: 'prazo' },
   { k: 'antigos', t: 'Prazos antigos', tc: 'Antigos', tn: 'Prazos antigos', ic: 'arquivo', lat: true },
   { k: 'ordens', t: 'Tarefas e memorandos', tc: 'Tarefas', tn: 'Tarefas/Memos', ic: 'fila' },
+  { k: 'emails', t: 'E-mails institucionais', tc: 'E-mails', tn: 'E-mails', ic: 'email' },
   { k: 'junta', t: 'Junta de Recursos', tc: 'Junta', tn: 'Junta', ic: 'junta' },
   { k: 'audiencias', t: 'Audiências/Perícias', tc: 'Aud./Perícias', tn: 'Audiências/Perícias', ic: 'agenda', lat: true },
   { k: 'cumprimentos', t: 'Cumprimentos de sentença', tc: 'Cumprimentos', tn: 'Cumprimentos', ic: 'martelo', lat: true },
@@ -259,6 +261,7 @@ function badges() {
   set('audiencias', audiencias().filter((a) => a.situacao === 'AGENDADA' && a.data >= h && a.data <= addDias(h, 7)).length, false);
   set('prazos', urg, true); set('antigos', venc, true); set('cumprimentos', cumprimentos().filter((c) => c.situacao === 'A_EXECUTAR').length, false); set('memorandos', mem, false); set('junta', jv, true);
   set('ordens', ((S.dados && S.dados.ordens) || []).filter((o) => ['AGUARDANDO_CONFIRMACAO', 'ERRO'].includes(o.status)).length + mem, true);
+  set('emails', ((S.dados && S.dados.emails) || []).filter((m) => m.situacao === 'NOVO').length, true);
 }
 let rodando = 0;
 async function rota(forcar) {
@@ -1889,6 +1892,90 @@ const SIT_CS = { AGUARDANDO_TRANSITO: 'Aguardando trânsito', A_EXECUTAR: 'A exe
 const COR_CS = { AGUARDANDO_TRANSITO: 'info', A_EXECUTAR: 'warn', EM_EXECUCAO: 'ouro', PAGO: 'ok', ARQUIVADO: '' };
 const fmoeda = (v) => v === null || v === undefined || v === '' ? '' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 S.fc = S.fc || 'ativos'; S.qc = S.qc || '';
+// ---------- E-mails institucionais (01/12/2026) ----------
+// Lidos pelo Claude no Outlook Web do Mac (só os não lidos, sem abrir as mensagens) e gravados em pgm.emails.
+const EM_SIT = { NOVO: 'Novo', A_RESPONDER: 'A responder', RESPONDIDO: 'Respondido', ARQUIVADO: 'Ciente' };
+const EM_COR = { NOVO: 'bad', A_RESPONDER: 'warn', RESPONDIDO: 'ok', ARQUIVADO: '' };
+const emails = () => (S.dados && S.dados.emails) || [];
+const fdh = (v) => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' }).replace(',', ''); };
+// prazo mais recente de cada processo citado e memorandos respondidos por este e-mail
+function emLigacoes(m) {
+  const pz = (m.prazos || []).slice().sort((a, b) => String(b.fim || '').localeCompare(String(a.fim || '')));
+  const porProc = {}; pz.forEach((p) => { const k = p.processo; if (!porProc[k] || (aberto(p) && !aberto(porProc[k]))) porProc[k] = p; });
+  const memo = pz.filter((p) => p.memo_numero && (m.memos || []).includes(String(p.memo_numero).replace(/\s/g, '')));
+  return { procs: (m.processos || []).map((n) => porProc[n] || { processo: n }), memo };
+}
+async function emSituacao(id, st, obs) {
+  try { await api('email_situacao', { id, situacao: st, obs: obs || '' }); const m = emails().find((x) => x.id === id); if (m) m.situacao = st; redesenhar(); toast('E-mail: ' + EM_SIT[st].toLowerCase() + '.'); }
+  catch (e) { toast(e.message, true); }
+}
+function emResponder(m) {
+  const l = emLigacoes(m), p = l.procs.find((x) => x.id) || l.procs[0] || {};
+  editarOrdem({ tipo: 'OUTRO', processo: p.processo || '', prazo_id: p.id || null, instrucoes: 'E-mail de ' + (m.remetente_nome || m.remetente_email || '') + ' (' + (m.remetente_email || '') + ') recebido em ' + fdh(m.recebido_em) + ': ' + (m.assunto || '') });
+  const v = $$('.veu').pop(); if (!v) return;
+  const c = v.querySelector('[name=cat]'); if (c) c.value = 'EMAIL';
+  const a = v.querySelector('[name=assunto]'); if (a) a.value = (m.remetente_nome ? m.remetente_nome.split(' ')[0] + ' – ' : '') + (m.assunto || '').slice(0, 120);
+  const vc = v.querySelector('[name=venc]'); if (vc) vc.value = addDias(hoje(), 2);
+  if (m.situacao === 'NOVO') emSituacao(m.id, 'A_RESPONDER');
+}
+function verEmail(m) {
+  const l = emLigacoes(m);
+  const corpo = '<dl class="det">' +
+    '<dt>De</dt><dd><b>' + esc(m.remetente_nome || '') + '</b><br><span class="mut">' + esc(m.remetente_email || '') + '</span></dd>' +
+    '<dt>Recebido</dt><dd>' + esc(fdh(m.recebido_em)) + (m.caixa === 'Outros' ? ' · caixa "Outros"' : '') + (m.tem_anexo ? ' · com anexo' : '') + (m.importancia === 'high' ? ' · <b style="color:var(--bad)">importante</b>' : '') + '</dd>' +
+    '<dt>Assunto</dt><dd><b>' + esc(m.assunto || '(sem assunto)') + '</b></dd>' +
+    '<dt>Início do texto</dt><dd>' + esc(m.previa || '') + '</dd>' +
+    (l.procs.length ? '<dt>Processo(s)</dt><dd>' + l.procs.map((p) => p.id ? '<a href="#" data-emp="' + esc(p.id) + '">' + esc(p.processo) + '</a>' + (p.parte ? ' · ' + esc(p.parte) : '') : esc(p.processo) + ' <span class="mut">(sem prazo no app)</span>').join('<br>') + '</dd>' : '') +
+    (l.memo.length ? '<dt>Memorando</dt><dd>' + l.memo.map((p) => '<b>Resposta ao memorando ' + esc(p.memo_numero) + '</b> – ' + esc(p.processo) + ' (' + esc(MEMO[p.memo_status] || '') + ')').join('<br>') + '</dd>' : '') +
+    '<dt>Situação</dt><dd><span class="chip ' + EM_COR[m.situacao] + '">' + EM_SIT[m.situacao] + '</span></dd></dl>' +
+    '<p class="pp mut" style="margin:8px 0 0">O texto completo e os anexos ficam no Outlook. O app mostra só o começo da mensagem, sem marcá-la como lida.</p>';
+  const bt = [{ txt: 'Fechar', valor: null }, { txt: 'Abrir no Outlook', acao: () => { window.open('https://outlook.cloud.microsoft/mail/', '_blank', 'noopener'); return false; } }];
+  if (m.situacao !== 'RESPONDIDO') bt.push({ txt: 'Responder (criar tarefa)', cls: 'pri', ic: 'check', acao: () => { setTimeout(() => emResponder(m), 50); } });
+  modal({ titulo: 'E-mail', corpo, largo: true, botoes: bt });
+  const v = $$('.veu').pop(); if (v) $$('[data-emp]', v).forEach((a) => { a.onclick = (e) => { e.preventDefault(); v.remove(); verPrazo(a.dataset.emp); }; });
+}
+S.fem = S.fem || LS.get('fem', { sit: 'abertos', q: '' });
+VIEWS.emails = function () {
+  titulo('E-mails institucionais');
+  const f = S.fem, q = nrm(f.q || '').trim(), todos = emails();
+  const okSit = (m) => f.sit === 'todos' || (f.sit === 'abertos' ? ['NOVO', 'A_RESPONDER'].includes(m.situacao) : m.situacao === f.sit);
+  const lista = todos.filter((m) => okSit(m) && (!q || nrm([m.remetente_nome, m.remetente_email, m.assunto, m.previa, (m.processos || []).join(' '), (m.memos || []).join(' ')].join(' ')).includes(q)));
+  const n = (fn) => todos.filter(fn).length;
+  const ult = todos.reduce((a, m) => (m.criado_em > a ? m.criado_em : a), '');
+  const opt = (v, t) => '<option value="' + v + '"' + (f.sit === v ? ' selected' : '') + '>' + t + '</option>';
+  const linhas = lista.map((m, i) => {
+    const l = emLigacoes(m);
+    const acoes = (m.situacao === 'NOVO' ? '<button class="btn sm tm-bt" data-emr="' + esc(m.id) + '">Responder</button><button class="btn sm tm-bt" data-ems="ARQUIVADO" data-id="' + esc(m.id) + '">Ciente</button>' : '') +
+      (m.situacao === 'A_RESPONDER' ? '<button class="btn sm tm-bt" data-ems="RESPONDIDO" data-id="' + esc(m.id) + '">✓ Respondido</button>' : '') +
+      l.memo.filter((p) => p.memo_status === 'ENVIADO').map((p) => '<button class="btn sm tm-bt" data-emm="' + esc(p.id) + '">✓ Memo ' + esc(p.memo_numero) + ' respondido</button>').join('');
+    return '<tr data-em="' + esc(m.id) + '" class="clic' + (m.situacao === 'NOVO' ? ' em-novo' : '') + '">' +
+            '<td><b>' + esc(fdh(m.recebido_em)) + '</b></td>' +
+      '<td class="em-de" title="' + esc(m.remetente_email || '') + '">' + esc(m.remetente_nome || m.remetente_email || '') + '</td>' +
+      '<td class="em-as" title="' + esc((m.assunto || '') + ' — ' + (m.previa || '')) + '">' + (m.importancia === 'high' ? '<span class="chip bad">!</span> ' : '') + (m.tem_anexo ? '📎 ' : '') + '<b>' + esc(m.assunto || '(sem assunto)') + '</b> <span class="mut">' + esc((m.previa || '').slice(0, 140)) + '</span></td>' +
+      '<td>' + (l.procs.length ? l.procs.map((p) => '<span class="num">' + esc(p.processo) + '</span>' + (p.id ? '' : ' <span class="mut">·</span>')).join('<br>') : '<span class="mut">—</span>') + '</td>' +
+      '<td>' + (l.memo.length ? l.memo.map((p) => '<span class="chip ok">Memo ' + esc(p.memo_numero) + '</span>').join(' ') : (m.memos || []).length ? '<span class="mut">' + esc(m.memos.join(', ')) + '</span>' : '<span class="mut">—</span>') + '</td>' +
+      '<td class="em-sit"><span class="chip ' + EM_COR[m.situacao] + '">' + EM_SIT[m.situacao] + '</span>' + acoes + '</td></tr>';
+  }).join('');
+  $('#conteudo').classList.toggle('largo', true);
+  $('#conteudo').innerHTML = '<p class="mut pq" style="margin:14px 2px 0">E-mails novos da sua caixa do Outlook da Prefeitura, lidos pelo Claude no seu Mac (sem abrir nem marcar como lidos).' +
+      (ult ? ' Última leitura: ' + esc(fdh(ult)) + '.' : '') + (n((m) => m.situacao === 'NOVO') ? ' <b style="color:var(--bad)">' + n((m) => m.situacao === 'NOVO') + ' novo(s).</b>' : '') + '</p>' +
+    '<div class="barra"><label class="busca">' + ic('busca', 's') + '<input id="qem" placeholder="Buscar remetente, assunto, processo, memorando…" value="' + esc(f.q || '') + '"></label></div>' +
+    '<div class="f-linha tm-fl"><label class="f-nat">Situação<select class="sel" id="fem-sit">' + opt('abertos', 'Novos e a responder (' + n((m) => ['NOVO', 'A_RESPONDER'].includes(m.situacao)) + ')') + opt('NOVO', 'Novos (' + n((m) => m.situacao === 'NOVO') + ')') + opt('A_RESPONDER', 'A responder (' + n((m) => m.situacao === 'A_RESPONDER') + ')') + opt('RESPONDIDO', 'Respondidos (' + n((m) => m.situacao === 'RESPONDIDO') + ')') + opt('ARQUIVADO', 'Ciente (' + n((m) => m.situacao === 'ARQUIVADO') + ')') + opt('todos', 'Todos (' + todos.length + ')') + '</select></label>' +
+    '<a class="btn sm" href="https://outlook.cloud.microsoft/mail/" target="_blank" rel="noopener">' + ic('externo', 's') + '<span>Abrir o Outlook</span></a></div>' +
+    (lista.length ? '<div class="card tab-wrap tm-wrap"><table class="tab tm-tab em-tab"><thead><tr><th>Recebido</th><th>De</th><th>Assunto / início do texto</th><th>Processo</th><th>Memorando</th><th>Situação</th></tr></thead><tbody>' + linhas + '</tbody></table></div>'
+      : '<div class="card">' + vazio(todos.length ? 'Nada com esses filtros.' : 'Nenhum e-mail lido ainda. A leitura roda no seu Mac de hora em hora, nos dias úteis.', 'check') + '</div>') +
+    '<p class="pp mut" style="margin:10px 2px">“Responder” cria a tarefa “Responder e-mail” na aba Tarefas/Memos. E-mails que citam o número de um memorando enviado aparecem como resposta ao memorando.</p>';
+  const salvar = () => { LS.set('fem', f); VIEWS.emails(); };
+  $('#fem-sit').onchange = (e) => { f.sit = e.target.value; salvar(); };
+  const qi = $('#qem'); let tm; qi.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { f.q = qi.value; LS.set('fem', f); const pos = qi.selectionStart; VIEWS.emails(); const n2 = $('#qem'); n2.focus(); n2.setSelectionRange(pos, pos); }, 250); };
+  const achar = (id) => emails().find((m) => m.id === id);
+  $$('tr[data-em]').forEach((e) => { e.onclick = () => verEmail(achar(e.dataset.em)); });
+  $$('[data-emr]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); emResponder(achar(b.dataset.emr)); }; });
+  $$('[data-ems]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); emSituacao(b.dataset.id, b.dataset.ems); }; });
+  $$('[data-emm]').forEach((b) => { b.onclick = (e) => { e.stopPropagation(); mudarMemo(b.dataset.emm, 'RESPONDIDO'); }; });
+};
+document.head.insertAdjacentHTML('beforeend', '<style>.em-tab td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.em-tab .em-de{max-width:150px}.em-tab .em-as{max-width:340px}.em-tab .num{font-size:11.5px}@media (max-width:1320px){.em-tab .em-as{max-width:120px}.em-tab .em-de{max-width:100px}.em-tab th,.em-tab td{padding-left:5px;padding-right:5px}}@media (max-width:1240px){.tn .tn-nav a{padding:0 5px;font-size:13px}}.em-tab tr.em-novo td{font-weight:500}.em-tab tr.em-novo td:first-child{box-shadow:inset 3px 0 0 var(--bad);padding-left:9px}.em-tab .em-sit .tm-bt{margin-left:5px}</style>');
+
 VIEWS.cumprimentos = function () {
   titulo('Cumprimentos de sentença');
   const todos = cumprimentos();
@@ -2268,7 +2355,7 @@ VIEWS.noticias = async function () {
 };
 // fundo com fotos (Início e Notícias) e listas compactas (Prazos, Prazos antigos, Tarefas, Memorandos)
 {
-  const COMPACTAS = ['prazos', 'antigos', 'ordens', 'tarefas', 'memorandos', 'cumprimentos'];
+  const COMPACTAS = ['prazos', 'antigos', 'ordens', 'tarefas', 'memorandos', 'cumprimentos', 'emails'];
   const FUNDO_V = { inicio: 'saguao', noticias: 'vista' };
   Object.keys(VIEWS).forEach((k) => {
     const f = VIEWS[k];
