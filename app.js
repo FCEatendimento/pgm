@@ -344,7 +344,7 @@ VIEWS.inicio = function () {
   $('#conteudo').innerHTML = '<div class="ola"><h2>' + (hr < 12 ? 'Bom dia' : hr < 18 ? 'Boa tarde' : 'Boa noite') + (nome ? ', ' + esc(nome) : '') + '</h2><p>' + esc(new Date(dt(h).getTime() + 12 * 36e5).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })) + '</p></div>' +
     layoutInicio(h, ab) +
     '<div class="rodape-app">TJRS 1º e 2º graus · TRF4 1º e 2º graus · Junta de Recursos Fiscais</div>';
-  $$('[data-go]').forEach((e) => { e.onclick = () => { const g = e.dataset.go; if (g === 'memo' || g === 'memoA' || g === 'memoE') { if (g !== 'memo') { S.fms = g === 'memoA' ? 'A_ENVIAR' : 'ENVIADO'; S.fmt = ''; LS.set('fmemo', { s: S.fms, t: '' }); } location.hash = '#/memorandos'; return; } if (g === 'aud') { S.fau = 'proximas'; location.hash = '#/audiencias'; return; } if (g === 'cumpr') { S.fc = 'A_EXECUTAR'; location.hash = '#/cumprimentos'; return; } if (g === 'aguard' || e.dataset.sit === 'pendentes') { Object.assign(S.f, { sit: 'pendentes', trib: '', marca: g === 'aguard' ? '' : g, nat: '', peca: '', de: '', ate: '', q: '' }); LS.set('filtros', S.f); location.hash = '#/prazos'; return; } if (g === 'atrasados') { Object.assign(S.fa, { sit: 'abertos', trib: '', marca: '', q: '' }); LS.set('filtrosA', S.fa); location.hash = '#/antigos'; return; } Object.assign(S.f, { sit: 'abertos', trib: '', marca: g, q: '' }); LS.set('filtros', S.f); location.hash = '#/prazos'; }; });
+  $$('[data-go]').forEach((e) => { e.onclick = () => { const g = e.dataset.go; if (g === 'memo' || g === 'memoA' || g === 'memoE') { if (g !== 'memo') { S.fms = g === 'memoA' ? 'A_ENVIAR' : 'ENVIADO'; S.fmt = ''; LS.set('fmemo', { s: S.fms, t: '' }); } location.hash = '#/memorandos'; return; } if (g === 'aud') { S.fau = 'proximas'; location.hash = '#/audiencias'; return; } if (g === 'cumpr') { S.fc = 'A_EXECUTAR'; location.hash = '#/cumprimentos'; return; } if (g === 'aguard' || e.dataset.sit === 'pendentes') { Object.assign(S.f, { sit: 'pendentes', trib: '', marca: g === 'aguard' ? '' : g, nat: '', peca: '', de: '', ate: '', q: '' }); LS.set('filtros', S.f); location.hash = '#/prazos'; return; } if (g === 'atrasados') { Object.assign(S.fa, { sit: 'abertos', trib: '', marca: '', q: '' }); LS.set('filtrosA', S.fa); location.hash = '#/antigos'; return; } Object.assign(S.f, { sit: 'abertos', trib: '', marca: g, nat: '', peca: '', st: '', md: '', de: '', ate: '', q: '' }); LS.set('filtros', S.f); location.hash = '#/prazos'; }; });
   ligarListas($('#conteudo')); ligarJunta($('#conteudo'));
   $$('[data-o]').forEach((e) => { e.onclick = () => verOrdem(ordensLista().find((o) => o.id === e.dataset.o)); });
 };
@@ -374,11 +374,13 @@ function destaques(h, ab) {
   const TRIBS = [['TJRS1', 'TJRS 1º grau'], ['TJRS2', 'TJRS 2º grau'], ['TRF41', 'TRF4 1º grau'], ['TRF42', 'TRF4 2º grau'], ['TJSC', 'TJSC']];
   const porTrib = (l) => TRIBS.map((x) => '<span class="ln"><span>' + x[1] + '</span><b>' + l.filter((p) => p.tribunal === x[0]).length + '</b></span>').join('');
   const t = (rot, val, sub, i, cls, go, sit) => { const cor = { bad: '#E5484D', warn: '#D1AE6C', info: '#5B8DEF', ok: '#46A758' }[cls] || '#8B929B'; return '<div class="fase3d dst" data-go="' + go + '"' + (sit ? ' data-sit="' + sit + '"' : '') + ' style="--fc:' + cor + '" title="' + esc(rot) + '"><div class="fh"><i></i><span>' + rot + '</span><a>Ver ›</a></div><div class="fn"><b>' + val + '</b></div>' + (/class="ln"/.test(sub) ? '<div class="fsubs">' + sub + '</div>' : '<div class="fd">' + sub + '</div>') + '</div>'; };
-  const hj = ab.filter((p) => p.fim === h), sem7 = ab.filter((p) => p.fim && p.fim > h && p.fim <= addDias(h, 7));
+  const hj = ab.filter((p) => p.fim === h);
+  // vencimentos dos próximos 10 dias, uma linha por dia (01/12/2026)
+  const dias10 = Array.from({ length: 10 }, (_, i) => addDias(h, i)), v10 = ab.filter((p) => p.fim && p.fim >= h && p.fim <= dias10[9]);
+  const linhas10 = dias10.map((d) => { const n = v10.filter((p) => p.fim === d).length; return '<span class="ln"' + (n ? '' : ' style="opacity:.55"') + '><span>' + (d === h ? 'hoje' : d === addDias(h, 1) ? 'amanhã' : DSEM[dt(d).getUTCDay()]) + ' ' + fdata(d).slice(0, 5) + '</span><b>' + n + '</b></span>'; }).join('');
   const edA = ab.filter((p) => p.ed_cabivel && (!p.ed_prazo || p.ed_prazo >= h)), atA = ab.filter((p) => p.atend_status === 'A_DESPACHAR');
   return '' +
-    t('Vencem hoje', hj.length, fdata(h, true), 'hoje', hj.length ? 'bad' : '', 'hoje') +
-    t('Próximos 7 dias', sem7.length, 'até ' + fdata(addDias(h, 7)), 'semana', sem7.length ? 'warn' : '', '7dias') +
+    t('Próximos 10 dias', v10.length, '<span class="ln">até ' + fdata(addDias(h, 9)) + ' · por dia de vencimento</span>' + linhas10, 'semana', hj.length ? 'bad' : v10.length ? 'warn' : '', '10dias') +
     t('Prazos abertos', ab.length, '<span class="ln">a fazer ou em elaboração</span>' + linhasTrib(ab), 'lista', '', '') +
     t('Embargos de declaração', edA.length, 'cabíveis e no prazo', 'ed', edA.length ? 'info' : '', 'ed') +
     t('Memorandos', memA.length + memE.length, memA.length + ' a enviar · ' + memE.length + ' aguardando' + (atA.length ? ' · ' + atA.length + ' Atendenet' : ''), 'memo', '', 'memo') +
@@ -460,7 +462,7 @@ function telaPrazos(ant) {
     semana: ['Últimos 7 dias', (p) => p.fim >= addDias(h, -7)], mes: ['Últimos 30 dias', (p) => p.fim >= addDias(h, -30)],
     prosseg: ['Diga sobre o prosseguimento', PROSSEG], ed: ['Com ED', (p) => p.ed_cabivel], memoenv: ['Enviar memorando', (p) => p.memo_status === 'A_ENVIAR'], memorec: ['Memorando a receber', (p) => p.memo_status === 'ENVIADO']
   } : {
-    hoje: ['Hoje', (p) => p.fim === h], '7dias': ['7 dias', (p) => p.fim && p.fim >= h && p.fim <= addDias(h, 7)],
+    hoje: ['Hoje', (p) => p.fim === h], '7dias': ['7 dias', (p) => p.fim && p.fim >= h && p.fim <= addDias(h, 7)], '10dias': ['10 dias', (p) => p.fim && p.fim >= h && p.fim <= addDias(h, 9)],
     protocolar: ['Minutas a protocolar (14 dias)', (p) => p.status === 'EM_ELABORACAO' && p.fim && p.fim >= h && p.fim <= addDias(h, 13)], liminar: ['Liminar deferida', ((lp) => (p) => lp.has(p.processo))(procLiminar())], semminuta: ['Sem minuta (15 dias)', (p) => semMinuta(p, h)], defesa: ['Defesas', ehDefesa], crp: ['Ciência / CRP', ehCiencia], triar: ['A triar', (p) => /^a triar/.test(PV(p))], recesso: ['Até o recesso', (p) => p.fim && p.fim >= h && p.fim <= fimRecesso(h)],
     prosseg: ['Diga sobre o prosseguimento', PROSSEG], ed: ['Com ED', (p) => p.ed_cabivel], memoenv: ['Enviar memorando', (p) => p.memo_status === 'A_ENVIAR'], memorec: ['Memorando a receber', (p) => p.memo_status === 'ENVIADO']
   };
@@ -2237,7 +2239,7 @@ async function secaoNoticias() {
   const pintar = () => {
     const c = alvo(); if (!c) return;
     const lista = l.filter((n) => !S.ntTema || n.tema === S.ntTema).sort((a, b) => String(b.dia).localeCompare(String(a.dia)) || (Number(b.relevancia) - Number(a.relevancia)) || String(b.created_at).localeCompare(String(a.created_at)));
-    c.innerHTML = '<div class="nt-cab"><h2>' + ic('jornal', 's') + ' Notícias que afetam o seu trabalho</h2><a class="btn sm" href="#/noticias">Abrir noticiário ›</a></div>' + faixaVermelha(l) + pillsNt('data-nt', S.ntTema) +
+    c.innerHTML = '<div class="nt-cab"><h2>' + ic('jornal', 's') + ' Notícias que afetam o seu trabalho</h2><a class="btn sm" href="#/noticias">Abrir noticiário ›</a></div>' + pillsNt('data-nt', S.ntTema) +
       (lista.length ? '<div class="nt-linhas">' + lista.slice(0, 8).map(linhaNt).join('') + '</div><a class="nt-todas" href="#/noticias">Abrir noticiário completo ›</a>'
         : '<div class="nt-vazio">' + ic('jornal') + '<div>' + (l.length ? 'Nenhuma notícia deste tema nos últimos dias.' : 'As notícias aparecem aqui depois da primeira busca (às 6h20 e às 12h50).') + '</div></div>');
     $$('[data-nt]', c).forEach((b) => { b.onclick = () => { S.ntTema = b.dataset.nt; pintar(); }; });
