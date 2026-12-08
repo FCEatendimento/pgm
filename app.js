@@ -1468,7 +1468,7 @@ async function cgLerRazao(file) {
   const per = t.match(/Per[ií]odo:\s*(\d{2})\/(\d{2})\/(\d{4})\s*at[ée]\s*(\d{2})\/(\d{2})\/(\d{4})/i);
   if (!/Livro Raz[ãa]o/i.test(t) || !per) throw new Error('O arquivo não parece ser o Livro Razão (não encontrei o período).');
   const periodo = [per[3] + '-' + per[2] + '-' + per[1], per[6] + '-' + per[5] + '-' + per[4]];
-  const re = /(\d{20})\s*\((\d+)\)\s*-\s*(.+?)\s*Saldo Anterior:\s*(\(?[\d.]+,\d{2}\)?)|Total da Conta:\s*\(?([\d.]+,\d{2})\)?\s+\(?([\d.]+,\d{2})\)?\s+\(?([\d.]+,\d{2})\)?/g;
+  const re = /(\d{20})\s*\((\d+)\)\s*[-–­]?\s*(.+?)\s*Saldo Anterior:\s*(\(?[\d.]+,\d{2}\)?)|Total da Conta:\s*\(?([\d.]+,\d{2})\)?\s+\(?([\d.]+,\d{2})\)?\s+\(?([\d.]+,\d{2})\)?/g;
   const contas = {}; let cur = null, m;
   while ((m = re.exec(t))) {
     if (m[1]) { cur = m[2]; if (!contas[cur]) contas[cur] = { codigo: m[2], conta: m[1], nome: m[3].trim(), saldo_ant: cgNum(m[4]), debito: null, credito: null, saldo: null }; }
@@ -1478,6 +1478,35 @@ async function cgLerRazao(file) {
   if (!l.length || l.some((c) => c.credito === null)) throw new Error('Não consegui ler o "Total da Conta" de todas as contas do Livro Razão.');
   l.forEach((c) => { c.ok = Math.abs(cgR2(c.saldo - c.saldo_ant) - cgR2(c.credito - c.debito)) < 0.01; });
   return { periodo, contas: l, total: cgR2(l.reduce((s, c) => s + c.credito - c.debito, 0)) };
+}
+// Extrato Banrisul (PDF impresso do internet banking): créditos "RESGATE/PAGAMENTO DEPOSITO JUDICIAL" → pgm.cghs_ingressos.
+async function cgLinhasPdf(file) {
+  const pdfjs = await cgCarregarPdfJs();
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const out = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const c = await (await doc.getPage(i)).getTextContent(); const L = {};
+    c.items.forEach((x) => { if (!x.str || !x.str.trim()) return; const y = Math.round(x.transform[5]); const k = Object.keys(L).find((v) => Math.abs(v - y) <= 2) ?? y; (L[k] = L[k] || []).push([x.transform[4], x.str]); });
+    Object.keys(L).map(Number).sort((a, b) => b - a).forEach((y) => out.push(L[y].sort((a, b) => a[0] - b[0]).map((v) => v[1]).join(' ').replace(/\s+/g, ' ').trim()));
+  }
+  return out;
+}
+const CG_MESES3 = { JAN: '01', FEV: '02', MAR: '03', ABR: '04', MAI: '05', JUN: '06', JUL: '07', AGO: '08', SET: '09', OUT: '10', NOV: '11', DEZ: '12' };
+function cgLerExtrato(linhas) {
+  const t = linhas.join('\n');
+  const cm = t.match(/CONTA\s*\.*\s*:\s*(\d{2}\.\d{6}\.\d-\d)/i);
+  if (!/BANRISUL|B A N R I S U L/i.test(t) || !cm) return null;
+  let mes = null, dia = null; const itens = [];
+  linhas.forEach((l) => {
+    const mm = l.match(/MOVIMENTOS\s+(JAN|FEV|MAR|ABR|MAI|JUN|JUL|AGO|SET|OUT|NOV|DEZ)\/(\d{4})/i); if (mm) { mes = mm[2] + '-' + CG_MESES3[mm[1].toUpperCase()]; dia = null; return; }
+    if (!mes) return;
+    const m = l.match(/^(?:(\d{2})\s+)?(.+?)\s+(\d{4,8})\s+([\d.]+,\d{2})(-?)$/);
+    if (!m) return;
+    if (m[1]) dia = m[1];
+    if (m[5] || !dia || !/RESGATE\/PAGAMENTO DEPOSITO JUDICIAL/i.test(m[2])) return;
+    itens.push({ data: mes + '-' + dia, documento: m[3], valor: cgNum(m[4]), historico: m[2].trim().toUpperCase() });
+  });
+  return { conta: cm[1], itens };
 }
 function cgCsv(r) {
   const n = (v) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1518,8 +1547,8 @@ function cgKpis(r) {
 }
 function htmlCghsRateio(d) {
   const rs = d.rateios || [], pr = d.procuradores || [], r = S.cgRascunho;
-  let h = '<div class="card aviso" style="margin-top:14px"><div class="ico">' + ic('cghs', 's') + '</div><div><b>Rateio mensal dos honorários</b><p>Envie o Livro Razão do mês (PDF do Atende.Net). O app lê o total das contas de sucumbência, aplica as quotas da Lei 3.487/2023 a cada procurador e divide o valor. Confira, ajuste se preciso e salve: o mês entra também no comparativo.</p>' +
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><label class="btn pri sm" style="cursor:pointer">' + ic('doc', 's') + '<span>Enviar Livro Razão (PDF)</span><input type="file" accept="application/pdf,.pdf" data-cgpdf hidden></label>' +
+  let h = '<div class="card aviso" style="margin-top:14px"><div class="ico">' + ic('cghs', 's') + '</div><div><b>Rateio mensal dos honorários</b><p>Envie o Livro Razão do mês (PDF do Atende.Net) e, se quiser, junto os extratos das contas 04.001781.0-4 e 04.263706.0-3 (PDF do Banrisul): os resgates de depósito judicial vão para "Ingressos judiciais". O app lê o total das contas de sucumbência, aplica as quotas da Lei 3.487/2023 a cada procurador e divide o valor. Confira, ajuste se preciso e salve: o mês entra também no comparativo.</p>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><label class="btn pri sm" style="cursor:pointer">' + ic('doc', 's') + '<span>Enviar Livro Razão e extratos (PDF)</span><input type="file" accept="application/pdf,.pdf" multiple data-cgpdf hidden></label>' +
     '<button class="btn sm" data-cgproc>' + ic('lista', 's') + '<span>Procuradores (' + pr.length + ')</span></button>' +
     '<button class="btn sm fant" data-cgman>' + ic('editar', 's') + '<span>Informar total manualmente</span></button></div></div></div>';
   if (r) {
@@ -1591,17 +1620,33 @@ async function cgSalvarRascunho() {
 }
 function cgLigarRateio() {
   const f = $('[data-cgpdf]');
+  // aceita o Livro Razão e os extratos Banrisul juntos (08/12/2026)
   if (f) f.onchange = async () => {
-    const file = f.files && f.files[0]; if (!file) return;
-    toast('Lendo o Livro Razão…');
-    try {
-      const z = await cgLerRazao(file);
+    const files = [...(f.files || [])]; f.value = ''; if (!files.length) return;
+    toast(files.length > 1 ? 'Lendo ' + files.length + ' arquivos…' : 'Lendo o arquivo…');
+    const res = []; let z = null, zNome = '';
+    for (const file of files) {
+      try {
+        const ex = cgLerExtrato(await cgLinhasPdf(file));
+        if (ex) {
+          if (!ex.itens.length) { res.push(['', file.name, 'extrato da conta ' + ex.conta + ' sem resgates de depósito judicial']); continue; }
+          const r = await api('cghs_ing_importar', { conta: ex.conta, arquivo: file.name, itens: ex.itens });
+          res.push(['ok', file.name, 'extrato da conta ' + ex.conta + ': ' + r.lidos + ' resgate(s) de depósito judicial, ' + r.inseridos + ' novo(s)' + (r.inseridos ? ' (' + fmoeda(r.valor_inserido) + ') incluídos em Ingressos judiciais' : ' – já estavam lançados')]);
+          S.cgIng = null; continue;
+        }
+        z = await cgLerRazao(file); zNome = file.name;
+        res.push(['ok', file.name, 'Livro Razão de ' + fdata(z.periodo[0]) + ' a ' + fdata(z.periodo[1]) + ' – total a ratear ' + fmoeda(z.total)]);
+      } catch (e) { res.push(['erro', file.name, e.message || 'não consegui ler o PDF']); }
+    }
+    if (z) {
       const comp = z.periodo[0].slice(0, 7);
-      if (z.periodo[1].slice(0, 7) !== comp) toast('Atenção: o período do Livro Razão abrange mais de um mês.', true);
-      S.cgRascunho = cgNovoRateio(comp, z.total, z.contas, file.name, z.periodo); VIEWS.cghs();
-      if (z.contas.some((c) => !c.ok)) toast('Confira as contas: o saldo de alguma não bate com o movimento.', true);
-    } catch (e) { toast(e.message || 'Não consegui ler o PDF.', true); }
-    f.value = '';
+      if (z.periodo[1].slice(0, 7) !== comp) res.push(['erro', zNome, 'o período do Livro Razão abrange mais de um mês']);
+      if (z.contas.some((c) => !c.ok)) res.push(['erro', zNome, 'o saldo de alguma conta não bate com o movimento – confira']);
+      S.cgRascunho = cgNovoRateio(comp, z.total, z.contas, zNome, z.periodo);
+    }
+    VIEWS.cghs();
+    if (res.length === 1 && res[0][0] === 'ok' && z) return toast('Livro Razão lido.');
+    modal({ titulo: 'Arquivos lidos', corpo: '<div class="lista">' + res.map((x) => '<div class="item"><span class="dot ' + (x[0] === 'ok' ? 'ok' : x[0] === 'erro' ? 'bad' : '') + '"></span><div class="mid"><div class="t">' + esc(x[1]) + '</div><div class="d">' + esc(x[2]) + '</div></div></div>').join('') + '</div>', botoes: [{ txt: 'OK', cls: 'pri', valor: null }] });
   };
   const on = (s, fn) => { const e = $(s); if (e) e.onclick = fn; };
   on('[data-cgproc]', cgListaProc);
